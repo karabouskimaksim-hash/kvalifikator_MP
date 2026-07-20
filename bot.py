@@ -38,13 +38,13 @@ SUB_MONTH = "[___] ₽/мес"
 SUB_YEAR = "[___] ₽/год"
 
 DISCLAIMER = (
-    "\n\n_ООО «Московские партнёры», лицензия [___]. Информация не является "
+    "\n\n_ООО «Московские партнёры», лицензия № 045-13636-001000 от 30 июня 2011 г.. Информация не является "
     "индивидуальной инвестиционной рекомендацией. Результаты инвестирования "
     "в прошлом не определяют доходов в будущем._"
 )
 
 # Для теста цепочек можно ускорить время: 1 = боевой режим, 60 = час превращается в минуту
-TIME_SPEED = 1
+TIME_SPEED = 60
 
 DB_PATH = "mp_bot.sqlite3"
 
@@ -650,12 +650,7 @@ def cmd_backup(msg):
         bot.send_message(msg.chat.id, "База пока пуста — файл не создан.")
 
 
-@bot.message_handler(commands=["stats"])
-def cmd_stats(msg):
-    if msg.chat.id != MANAGER_CHAT_ID and msg.from_user.id not in ADMIN_IDS:
-        return
-    args = msg.text.split()
-    field = "utm_last" if len(args) > 1 and args[1] == "last" else "utm_source"
+def stats_text(field):
     title = "последнему касанию" if field == "utm_last" else "первому касанию"
     with _db_lock, db() as c:
         rows = c.execute(f"""
@@ -667,17 +662,50 @@ def cmd_stats(msg):
             FROM users
             GROUP BY {field} ORDER BY total DESC LIMIT 25
         """).fetchall()
-    lines = [f"*Воронка по {title}* (/stats или /stats last)",
+    lines = [f"*Воронка по {title}*",
              "`метка                | зашли| квиз|сег.A| тел.`"]
     for r in rows:
         lines.append(f"`{(r['src'] or '—')[:20]:<20} | {r['total']:>4} | "
                      f"{r['quiz'] or 0:>3} | {r['seg_a'] or 0:>3} | {r['phones'] or 0:>3}`")
-    bot.send_message(msg.chat.id, "\n".join(lines))
+    return "\n".join(lines)
+
+
+def stats_kb():
+    return kb([[("По первому касанию", "stats:utm_source"),
+                ("По последнему", "stats:utm_last")]])
+
+
+def stats_allowed(chat_id, user_id):
+    return chat_id == MANAGER_CHAT_ID or user_id in ADMIN_IDS
+
+
+@bot.message_handler(commands=["stats", "stats_last"])
+def cmd_stats(msg):
+    if not stats_allowed(msg.chat.id, msg.from_user.id):
+        return
+    field = "utm_last" if "last" in msg.text.lower() else "utm_source"
+    bot.send_message(msg.chat.id, stats_text(field), reply_markup=stats_kb())
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("stats:"))
+def cb_stats(call):
+    if not stats_allowed(call.message.chat.id, call.from_user.id):
+        bot.answer_callback_query(call.id)
+        return
+    field = call.data.split(":")[1]
+    bot.answer_callback_query(call.id)
+    try:
+        bot.edit_message_text(stats_text(field), call.message.chat.id,
+                              call.message.message_id, reply_markup=stats_kb())
+    except Exception:
+        pass
 
 
 @bot.message_handler(content_types=["text"])
 def on_free_text(msg):
     uid = msg.from_user.id
+    if msg.chat.id != uid:          # групповые чаты (включая чат менеджеров) — не обрабатываем
+        return
     touch(msg.from_user)
     if msg.text.startswith("/"):
         return
