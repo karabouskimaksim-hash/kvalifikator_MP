@@ -833,8 +833,26 @@ def scheduler_loop():
 # ЗАПУСК
 # ============================================================
 
+def setup_bot_commands():
+    """Меню команд: клиенты видят только start/menu, чат менеджеров — служебные."""
+    try:
+        bot.set_my_commands([
+            types.BotCommand("start", "Подобрать формат работы с капиталом"),
+            types.BotCommand("menu", "Главное меню: ДУ, консультации, подписка"),
+        ], scope=types.BotCommandScopeAllPrivateChats())
+        if MANAGER_CHAT_ID:
+            bot.set_my_commands([
+                types.BotCommand("stats", "Воронка по источникам"),
+                types.BotCommand("stats_last", "Воронка по последнему касанию"),
+                types.BotCommand("backup", "Скачать базу лидов"),
+            ], scope=types.BotCommandScopeChat(MANAGER_CHAT_ID))
+    except Exception as e:
+        print("commands setup failed:", e)
+
+
 if __name__ == "__main__":
     init_db()
+    setup_bot_commands()
     threading.Thread(target=scheduler_loop, daemon=True).start()
     print("MP bot started")
     bot.infinity_polling(skip_pending=True, timeout=30)
