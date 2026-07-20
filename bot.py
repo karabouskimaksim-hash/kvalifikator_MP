@@ -18,9 +18,10 @@ from telebot import types
 # ============================================================
 
 BOT_TOKEN = "8569197779:AAH2Lm_0YqgOKgDZcYX1MzE3Hul8vjRcfHI"
-MANAGER_CHAT_ID = -5214252922         # id чата менеджеров (отриц. число для группы, узнать через @getmyid_bot)
+MANAGER_CHAT_ID = -5214252922          # id чата менеджеров (отриц. число для группы, узнать через @getmyid_bot)
+ADMIN_IDS = 286122121               # Telegram id тех, кому доступна /stats в личке с ботом, напр. [123456789]
 CHANNEL_LINK = "https://t.me/bitkogan"          # ссылка на канал
-LEADMAGNET_FILE = "https://disk.360.yandex.by/i/RDEh9SvLtnqi4Q"              # PDF чек-листа рядом с bot.py (или None)
+LEADMAGNET_FILE = "leadmagnet.pdf"              # PDF чек-листа рядом с bot.py (или None)
 PAY_LINK_MONTH = "https://ССЫЛКА_НА_ОПЛАТУ_МЕС"
 PAY_LINK_YEAR = "https://ССЫЛКА_НА_ОПЛАТУ_ГОД"
 DU_TERMS_LINK = "https://ССЫЛКА_НА_УСЛОВИЯ_ДУ"
@@ -42,7 +43,7 @@ DISCLAIMER = (
 )
 
 # Для теста цепочек можно ускорить время: 1 = боевой режим, 60 = час превращается в минуту
-TIME_SPEED = 60
+TIME_SPEED = 1
 
 DB_PATH = "mp_bot.sqlite3"
 
@@ -67,6 +68,7 @@ def init_db():
             user_id INTEGER PRIMARY KEY,
             first_name TEXT, username TEXT,
             utm_source TEXT DEFAULT '',
+            utm_last TEXT DEFAULT '',
             goal INTEGER DEFAULT 0, capital INTEGER DEFAULT 0,
             exp INTEGER DEFAULT 0, fmt INTEGER DEFAULT 0,
             segment TEXT DEFAULT '', potential INTEGER DEFAULT 0,
@@ -81,6 +83,11 @@ def init_db():
         c.execute("""CREATE TABLE IF NOT EXISTS questions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER, text TEXT, created_at TEXT)""")
+        # миграция для базы, созданной прошлой версией
+        cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
+        if "utm_last" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN utm_last TEXT DEFAULT ''")
+            c.execute("UPDATE users SET utm_last = utm_source")
 
 
 def get_user(uid):
@@ -158,7 +165,9 @@ def cmd_start(msg):
     upsert_user(uid, first_name=msg.from_user.first_name or "",
                 username=msg.from_user.username or "")
     if u is None or not u["utm_source"]:
-        upsert_user(uid, utm_source=utm)
+        upsert_user(uid, utm_source=utm, utm_last=utm)
+    elif len(parts) > 1:                        # повторный заход с меткой
+        upsert_user(uid, utm_last=utm)
 
     if u and u["segment"]:                      # повторный визит
         send_menu(uid)
@@ -514,7 +523,9 @@ def notify_managers(uid, note=""):
         f"Цель: {GOAL_NAMES.get(u['goal'], '—')} · Капитал: {CAPITAL_NAMES.get(u['capital'], '—')}\n"
         f"Опыт: {EXP_NAMES.get(u['exp'], '—')} · Формат: {FMT_NAMES.get(u['fmt'], '—')}\n"
         f"Телефон: {u['phone'] or '—'} · Слот: {u['slot'] or '—'}\n"
-        f"Источник: {u['utm_source']} · Лид-магнит: {'да' if u['leadmagnet'] else 'нет'}"
+        f"Источник: {u['utm_source']}"
+        + (f" → {u['utm_last']}" if u["utm_last"] and u["utm_last"] != u["utm_source"] else "")
+        + f" · Лид-магнит: {'да' if u['leadmagnet'] else 'нет'}"
     )
     if note:
         card += f"\n{note}"
@@ -601,6 +612,31 @@ def cb_menu(call):
         segment_c_offer(uid)
     elif action == "ask":
         bot.send_message(uid, "Напишите вопрос одним сообщением — передам команде.")
+
+
+@bot.message_handler(commands=["stats"])
+def cmd_stats(msg):
+    if msg.chat.id != MANAGER_CHAT_ID and msg.from_user.id not in ADMIN_IDS:
+        return
+    args = msg.text.split()
+    field = "utm_last" if len(args) > 1 and args[1] == "last" else "utm_source"
+    title = "последнему касанию" if field == "utm_last" else "первому касанию"
+    with _db_lock, db() as c:
+        rows = c.execute(f"""
+            SELECT {field} AS src,
+                   COUNT(*) AS total,
+                   SUM(quiz_done) AS quiz,
+                   SUM(CASE WHEN segment='A' THEN 1 ELSE 0 END) AS seg_a,
+                   SUM(CASE WHEN phone!='' THEN 1 ELSE 0 END) AS phones
+            FROM users
+            GROUP BY {field} ORDER BY total DESC LIMIT 25
+        """).fetchall()
+    lines = [f"*Воронка по {title}* (/stats или /stats last)",
+             "`метка                | зашли| квиз|сег.A| тел.`"]
+    for r in rows:
+        lines.append(f"`{(r['src'] or '—')[:20]:<20} | {r['total']:>4} | "
+                     f"{r['quiz'] or 0:>3} | {r['seg_a'] or 0:>3} | {r['phones'] or 0:>3}`")
+    bot.send_message(msg.chat.id, "\n".join(lines))
 
 
 @bot.message_handler(content_types=["text"])
