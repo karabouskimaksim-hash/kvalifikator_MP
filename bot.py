@@ -47,6 +47,7 @@ DISCLAIMER = (
 TIME_SPEED = 60
 
 DB_PATH = "mp_bot.sqlite3"
+AUTO_BACKUP_HOURS = 24       # раз в сколько часов слать копию базы в чат менеджеров (0 = выключить)
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 
@@ -120,12 +121,18 @@ def touch(tg_user):
 
 
 def normalize_phone(text):
-    """Возвращает телефон в формате +7XXXXXXXXXX или None, если это не номер."""
-    digits = re.sub(r"[^\d]", "", text or "")
+    """Возвращает телефон в международном формате или None, если это не номер.
+    Срабатывает только если сообщение целиком похоже на номер (без слов)."""
+    raw = (text or "").strip()
+    if re.sub(r"[\d\s()+\-.]", "", raw):      # в сообщении есть буквы/слова
+        return None
+    digits = re.sub(r"[^\d]", "", raw)
     if len(digits) == 11 and digits[0] in "78":
         return "+7" + digits[1:]
     if len(digits) == 10 and digits[0] == "9":
         return "+7" + digits
+    if 11 <= len(digits) <= 15:                 # международные: +375, +995, +7 и т.д.
+        return "+" + digits
     return None
 
 
@@ -791,8 +798,21 @@ def execute_job(uid, job):
 
 
 def scheduler_loop():
+    last_backup = 0.0
     while True:
         try:
+            # автобэкап базы в чат менеджеров раз в AUTO_BACKUP_HOURS
+            if MANAGER_CHAT_ID and AUTO_BACKUP_HOURS and \
+                    time.time() - last_backup > AUTO_BACKUP_HOURS * 3600:
+                last_backup = time.time()
+                try:
+                    with open(DB_PATH, "rb") as f:
+                        bot.send_document(
+                            MANAGER_CHAT_ID, f,
+                            caption=f"🗄 Автобэкап базы лидов {datetime.now():%d.%m %H:%M}. "
+                                    "Сохраните файл перед обновлением бота.")
+                except OSError:
+                    pass
             now = datetime.now().isoformat()
             with _db_lock, db() as c:
                 rows = c.execute(
