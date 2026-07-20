@@ -5,6 +5,7 @@
 Версия 1.0 — соответствует сценарию scenariy_bota_kvalifikatora_MP.md
 """
 
+import re
 import sqlite3
 import threading
 import time
@@ -19,7 +20,7 @@ from telebot import types
 
 BOT_TOKEN = "8569197779:AAH2Lm_0YqgOKgDZcYX1MzE3Hul8vjRcfHI"
 MANAGER_CHAT_ID = -5214252922          # id чата менеджеров (отриц. число для группы, узнать через @getmyid_bot)
-ADMIN_IDS = 286122121               # Telegram id тех, кому доступна /stats в личке с ботом, напр. [123456789]
+ADMIN_IDS = [286122121]               # Telegram id тех, кому доступна /stats в личке с ботом, напр. [123456789]
 CHANNEL_LINK = "https://t.me/bitkogan"          # ссылка на канал
 LEADMAGNET_FILE = "leadmagnet.pdf"              # PDF чек-листа рядом с bot.py (или None)
 PAY_LINK_MONTH = "https://ССЫЛКА_НА_ОПЛАТУ_МЕС"
@@ -37,7 +38,7 @@ SUB_MONTH = "[___] ₽/мес"
 SUB_YEAR = "[___] ₽/год"
 
 DISCLAIMER = (
-    "\n\n_ООО «Московские партнёры», лицензия № 045-13636-001000 от 30 июня 2011 г.. Информация не является "
+    "\n\n_ООО «Московские партнёры», лицензия [___]. Информация не является "
     "индивидуальной инвестиционной рекомендацией. Результаты инвестирования "
     "в прошлом не определяют доходов в будущем._"
 )
@@ -107,6 +108,25 @@ def upsert_user(uid, **kw):
         if kw:
             sets = ", ".join(f"{k}=?" for k in kw)
             c.execute(f"UPDATE users SET {sets} WHERE user_id=?", (*kw.values(), uid))
+
+
+def touch(tg_user):
+    """Дозаписывает имя/username из любого действия — не только из /start.
+    Спасает профиль, если строка клиента создана нажатием кнопки."""
+    if tg_user:
+        upsert_user(tg_user.id,
+                    first_name=tg_user.first_name or "",
+                    username=tg_user.username or "")
+
+
+def normalize_phone(text):
+    """Возвращает телефон в формате +7XXXXXXXXXX или None, если это не номер."""
+    digits = re.sub(r"[^\d]", "", text or "")
+    if len(digits) == 11 and digits[0] in "78":
+        return "+7" + digits[1:]
+    if len(digits) == 10 and digits[0] == "9":
+        return "+7" + digits
+    return None
 
 
 def schedule(uid, job, delay_hours):
@@ -190,6 +210,7 @@ def cmd_start(msg):
 @bot.callback_query_handler(func=lambda c: c.data == "leadmagnet")
 def cb_leadmagnet(call):
     uid = call.from_user.id
+    touch(call.from_user)
     bot.answer_callback_query(call.id)
     upsert_user(uid, leadmagnet=1)
     text = ("Держите: *«7 вопросов, которые стоит задать управляющему, прежде чем "
@@ -278,6 +299,7 @@ def cb_q_start(call):
 @bot.callback_query_handler(func=lambda c: c.data.startswith(("q1:", "q2:", "q3:", "q4:")))
 def cb_quiz_answer(call):
     uid = call.from_user.id
+    touch(call.from_user)
     bot.answer_callback_query(call.id)
     q, val = call.data.split(":")
     val = int(val)
@@ -355,6 +377,7 @@ def segment_a_offer(uid):
 @bot.callback_query_handler(func=lambda c: c.data.startswith("slot:"))
 def cb_slot(call):
     uid = call.from_user.id
+    touch(call.from_user)
     bot.answer_callback_query(call.id)
     slot = call.data.split(":")[1]
     upsert_user(uid, slot=SLOT_NAMES[slot])
@@ -498,6 +521,7 @@ def cb_c_later(call):
 @bot.message_handler(content_types=["contact"])
 def on_contact(msg):
     uid = msg.from_user.id
+    touch(msg.from_user)
     phone = msg.contact.phone_number if msg.contact else ""
     upsert_user(uid, phone=phone)
     cancel_jobs(uid, "r2")
@@ -523,7 +547,7 @@ def notify_managers(uid, note=""):
         f"Цель: {GOAL_NAMES.get(u['goal'], '—')} · Капитал: {CAPITAL_NAMES.get(u['capital'], '—')}\n"
         f"Опыт: {EXP_NAMES.get(u['exp'], '—')} · Формат: {FMT_NAMES.get(u['fmt'], '—')}\n"
         f"Телефон: {u['phone'] or '—'} · Слот: {u['slot'] or '—'}\n"
-        f"Источник: {u['utm_source']}"
+        f"Источник: {u['utm_source'] or '—'}"
         + (f" → {u['utm_last']}" if u["utm_last"] and u["utm_last"] != u["utm_source"] else "")
         + f" · Лид-магнит: {'да' if u['leadmagnet'] else 'нет'}"
     )
@@ -614,6 +638,18 @@ def cb_menu(call):
         bot.send_message(uid, "Напишите вопрос одним сообщением — передам команде.")
 
 
+@bot.message_handler(commands=["backup"])
+def cmd_backup(msg):
+    if msg.chat.id != MANAGER_CHAT_ID and msg.from_user.id not in ADMIN_IDS:
+        return
+    try:
+        with open(DB_PATH, "rb") as f:
+            bot.send_document(msg.chat.id, f,
+                              caption=f"База лидов на {datetime.now():%d.%m.%Y %H:%M}")
+    except OSError:
+        bot.send_message(msg.chat.id, "База пока пуста — файл не создан.")
+
+
 @bot.message_handler(commands=["stats"])
 def cmd_stats(msg):
     if msg.chat.id != MANAGER_CHAT_ID and msg.from_user.id not in ADMIN_IDS:
@@ -642,7 +678,22 @@ def cmd_stats(msg):
 @bot.message_handler(content_types=["text"])
 def on_free_text(msg):
     uid = msg.from_user.id
+    touch(msg.from_user)
     if msg.text.startswith("/"):
+        return
+    phone = normalize_phone(msg.text)
+    if phone:                       # клиент прислал номер текстом, а не кнопкой
+        upsert_user(uid, phone=phone)
+        cancel_jobs(uid, "r2")
+        cancel_jobs(uid, "r3")
+        u = get_user(uid)
+        bot.send_message(
+            uid,
+            f"Записал номер {phone}. Менеджер свяжется с вами "
+            f"{u['slot'] or 'в ближайшее время'}." + DISCLAIMER,
+            reply_markup=types.ReplyKeyboardRemove(),
+        )
+        notify_managers(uid)
         return
     with _db_lock, db() as c:
         c.execute("INSERT INTO questions(user_id, text, created_at) VALUES(?,?,?)",
